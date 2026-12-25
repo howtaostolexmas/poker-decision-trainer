@@ -6,6 +6,7 @@ villain combo that is still possible is equally likely.
 
 import random
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations
 from math import sqrt
 
@@ -32,16 +33,22 @@ def parse_cards(text: str) -> list[eval7.Card]:
 def villain_combos(range_text: str, seen: list[eval7.Card]) -> list[tuple]:
     """Expand a range such as "TT+, AQs+" and drop combos that use a seen card."""
     seen_mask = _mask(seen)
+    combos = [
+        cards for mask, cards in _parse_range(range_text) if not mask & seen_mask
+    ]
+    if not combos:
+        raise ValueError(f"No possible villain hand in range {range_text!r}")
+    return combos
+
+
+@lru_cache(maxsize=256)  # parsing is slow and the same ranges come up repeatedly
+def _parse_range(range_text: str) -> tuple:
     combos = {}
     for cards, weight in eval7.HandRange(range_text):
         if weight != 1:
             raise ValueError("Weighted ranges are not supported")
-        mask = _mask(cards)
-        if not mask & seen_mask:
-            combos[mask] = cards  # keyed by mask so overlapping parts count once
-    if not combos:
-        raise ValueError(f"No possible villain hand in range {range_text!r}")
-    return list(combos.values())
+        combos[_mask(cards)] = cards  # keyed by mask so overlapping parts count once
+    return tuple(combos.items())
 
 
 def calculate_equity(
