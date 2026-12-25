@@ -8,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from poker_decision_trainer.decision import ev_lost
+from poker_decision_trainer.explain import explain
 from poker_decision_trainer.questions import Question
 from poker_decision_trainer.quiz import count_answers, next_question, save_answer
 from poker_decision_trainer.villain import STARTING_RANGE
@@ -30,6 +31,23 @@ VILLAIN_TEXT = {
     "any": "ลงเงินด้วยทุกมือในช่วงไพ่เริ่มต้น",
     "pair_or_draw": "ลงเงินเฉพาะมือที่มีคู่ขึ้นไป หรือรอฟลัช",
     "top_pair_plus": "ลงเงินเฉพาะมือที่มีคู่บนสุดของกองกลางขึ้นไป",
+}
+GROUP_NAMES = {
+    "two_pair_plus": "สองคู่ขึ้นไป",
+    "top_pair": "คู่บนสุดของกองกลาง หรือคู่ในมือที่สูงกว่า",
+    "lower_pair": "คู่ที่ต่ำกว่านั้น",
+    "flush_draw": "รอฟลัช ยังไม่มีคู่",
+    "nothing": "ยังไม่มีคู่ และไม่ได้รอฟลัช",
+}
+HAND_NAMES = {
+    "Pair": "คู่",
+    "Two Pair": "สองคู่",
+    "Trips": "ตอง",
+    "Straight": "สเตรท",
+    "Flush": "ฟลัช",
+    "Full House": "ฟูลเฮาส์",
+    "Quads": "โฟร์การ์ด",
+    "Straight Flush": "สเตรทฟลัช",
 }
 SUITS = {"s": "♠", "h": ":red[♥]", "d": ":red[♦]", "c": "♣"}
 
@@ -155,19 +173,82 @@ def show_feedback(question: Question, answer: dict) -> None:
 
     error = answer["equity"] - question.equity * 100
     side = "สูงกว่า" if error > 0 else "ต่ำกว่า"
-    total = question.pot + 2 * question.bet
+    st.markdown(
+        f"- หมวด: {CATEGORY_NAMES[question.category]}\n"
+        f"- คุณตอบ equity {answer['equity']}% {side}ค่าจริง {abs(error):.1f} จุด"
+        f" และมั่นใจ {answer['confidence']}%"
+    )
+    implied = "call" if answer["equity"] / 100 > question.break_even else "fold"
+    if implied != answer["action"]:
+        st.info(
+            f"Equity {answer['equity']}% ที่คุณตอบ เทียบกับจุดคุ้มทุน"
+            f" {question.break_even:.1%} แปลว่าควร{ACTIONS[implied]}"
+            f" แต่คุณเลือก{chosen}"
+        )
+    show_solution(question)
+
+
+def show_solution(question: Question) -> None:
+    solution = explain(question)
+    bet, total = question.bet, question.pot + 2 * question.bet
+    st.markdown("#### วิธีคำนวณ")
+    st.markdown(
+        "**1. จุดคุ้มทุน**  \n"
+        f"จ่าย {bet} เพื่อชิง {question.pot} + {bet} + {bet} = {total}"
+        f" จุดคุ้มทุน = {bet} / {total} = **{question.break_even:.1%}**"
+    )
+
+    multiplier = 2 * solution.cards_to_come
+    lines = [
+        "**2. กะในใจ**  ",
+        f"ตอนนี้คุณนำราว {solution.ahead}% ของช่วงไพ่คู่แข่ง"
+        f" และตามอยู่ราว {100 - solution.ahead}%"
+        f" เหลือไพ่อีก {solution.cards_to_come} ใบ จึงคิด out ละราว {multiplier}%\n",
+    ]
+    if solution.ahead < 100:
+        listed = sum(len(text.split()) for text in solution.outs.values())
+        for hand, text in solution.outs.items():
+            lines.append(f"- ไพ่ที่ช่วยให้ได้{HAND_NAMES.get(hand, hand)}: {cards(text)}")
+        lines.append(
+            f"- ตอนตาม: นับ outs ได้ {listed} ใบ เฉลี่ยใช้ได้จริงราว"
+            f" {solution.hero_outs} ใบ เพราะผลขึ้นกับมือที่เขาถือ"
+            f" → equity ราว {solution.behind_equity}%"
+        )
+    if solution.ahead > 0:
+        lines.append(
+            f"- ตอนนำ: เขามีไพ่พลิกชนะเฉลี่ยราว {solution.villain_outs} ใบ"
+            f" → equity ของคุณราว {solution.ahead_equity}%"
+        )
+    if 0 < solution.ahead < 100:
+        lines.append(
+            f"\nรวม: {solution.ahead}% × {solution.ahead_equity}%"
+            f" + {100 - solution.ahead}% × {solution.behind_equity}%"
+            f" ≈ **{solution.estimate}%**"
+        )
+    else:
+        lines.append(f"\nรวม: equity ราว **{solution.estimate}%**")
+    st.markdown("\n".join(lines))
+    if solution.cards_to_come == 2 and max(solution.hero_outs, solution.villain_outs) > 8:
+        st.caption("ถ้า outs เกิน 8 ใบ สูตร × 4 จะสูงเกินจริง จึงลบออก 1% ต่อใบที่เกิน")
+
+    rows = "\n".join(
+        f"| {GROUP_NAMES[group.name]} | {group.share:.0%} | {group.equity:.0%} |"
+        for group in solution.groups
+    )
+    st.markdown(
+        "**3. ค่าจริง (นับครบทุกกรณี)**\n\n"
+        "| คู่แข่งถือ | สัดส่วน | equity ของคุณ |\n|---|---|---|\n"
+        f"{rows}\n\n"
+        f"ค่าเฉลี่ยถ่วงน้ำหนักตามสัดส่วน = **{question.equity:.1%}**"
+    )
     if question.correct_action == "call":
         reason = "equity สูงกว่าจุดคุ้มทุน การตามจึงดีกว่าหมอบ"
     else:
         reason = "equity ต่ำกว่าจุดคุ้มทุน การหมอบจึงดีกว่าตาม"
     st.markdown(
-        f"- หมวด: {CATEGORY_NAMES[question.category]}\n"
-        f"- คุณตอบ equity {answer['equity']}% {side}ค่าจริง {abs(error):.1f} จุด"
-        f" และมั่นใจ {answer['confidence']}%\n"
-        f"- จุดคุ้มทุน = {question.bet} / {total} = {question.break_even:.1%}\n"
-        f"- EV(call) = {question.equity:.3f} × {total} − {question.bet}"
-        f" = {question.ev_call:+.1f} ส่วน EV(fold) = 0\n"
-        f"- {reason}"
+        "**4. ตัดสินใจ**  \n"
+        f"EV(call) = {question.equity:.3f} × {total} − {bet}"
+        f" = {question.ev_call:+.1f} ส่วน EV(fold) = 0  \n{reason}"
     )
 
 

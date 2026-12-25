@@ -44,6 +44,7 @@ def test_practice_shows_feedback_then_the_next_question(db):
     assert count_answers(db, "practice") == 1
     assert {"Equity จริง", "จุดคุ้มทุน", "EV ที่เสียไป"} <= set(labels(app))
     assert len(app.success) == 1
+    assert any("วิธีคำนวณ" in block.value for block in app.markdown)
 
     app.main.button[0].click().run()
     assert "Equity จริง" not in labels(app)
@@ -63,6 +64,7 @@ def test_test_mode_gives_no_feedback(db):
     assert count_answers(db, "test") == 1
     assert "Equity จริง" not in labels(app)
     assert not app.success and not app.error
+    assert not any("วิธีคำนวณ" in block.value for block in app.markdown)
     assert app.session_state.question == next_question(db, "test")
 
 
