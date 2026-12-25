@@ -1,7 +1,8 @@
 """Which question comes next, and storage of the answers in SQLite.
 
-Question n of a mode is fixed, so reloading the page cannot swap a hard question
-for an easier one. Test and practice use separate seeds and never share a question.
+The next question depends only on the saved answers, so reloading the page cannot
+swap a hard question for an easier one. Test and practice use separate seeds and
+never share a question.
 """
 
 import random
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from .decision import ev_lost
 from .questions import CATEGORIES, Question, generate_question
+from .stats import practice_weights
 
 FIRST_SEED = {"practice": 0, "test": 1_000_000}
 
@@ -39,9 +41,19 @@ CREATE TABLE IF NOT EXISTS answers (
 
 
 def next_question(db: Path, mode: str) -> Question:
-    """Return the first question of this mode that has no answer yet."""
-    seed = FIRST_SEED[mode] + count_answers(db, mode)
-    category = random.Random(f"category:{seed}").choice(list(CATEGORIES))
+    """Return the first question of this mode that has no answer yet.
+
+    Test questions draw every category with equal chance. Practice draws weaker
+    categories more often.
+    """
+    answers = load_answers(db, mode)
+    seed = FIRST_SEED[mode] + len(answers)
+    rng = random.Random(f"category:{seed}")
+    if mode == "test":
+        category = rng.choice(list(CATEGORIES))
+    else:
+        weights = practice_weights(answers)
+        [category] = rng.choices(list(weights), list(weights.values()))
     return generate_question(category, seed)
 
 
@@ -49,6 +61,13 @@ def count_answers(db: Path, mode: str) -> int:
     with closing(_connect(db)) as connection:
         query = "SELECT COUNT(*) FROM answers WHERE mode = ?"
         return connection.execute(query, (mode,)).fetchone()[0]
+
+
+def load_answers(db: Path, mode: str) -> list[dict]:
+    with closing(_connect(db)) as connection:
+        connection.row_factory = sqlite3.Row
+        query = "SELECT * FROM answers WHERE mode = ? ORDER BY id"
+        return [dict(row) for row in connection.execute(query, (mode,))]
 
 
 def save_answer(

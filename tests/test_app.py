@@ -90,3 +90,17 @@ def test_question_answered_in_another_window_is_not_saved_again(db):
     assert count_answers(db, "practice") == 1
     assert len(app.warning) == 1
     assert app.session_state.question == next_question(db, "practice")
+
+
+def test_stats_page_uses_practice_answers_only(db):
+    app = answer(start("test"))
+    app.sidebar.radio[0].set_value("stats").run()
+    assert not app.exception
+    assert not app.metric
+
+    app.sidebar.radio[0].set_value("practice").run()
+    answer(app)
+    app.sidebar.radio[0].set_value("stats").run()
+    assert not app.exception
+    assert {"Bias", "RMSE", "Brier score"} <= set(labels(app))
+    assert len(app.dataframe[0].value) == 8

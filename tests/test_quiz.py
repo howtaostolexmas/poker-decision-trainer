@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from poker_decision_trainer import quiz
 from poker_decision_trainer.decision import ev_lost
 from poker_decision_trainer.quiz import count_answers, next_question, save_answer
 
@@ -66,3 +67,18 @@ def test_out_of_range_confidence_is_rejected(db):
     question = next_question(db, "test")
     with pytest.raises(sqlite3.IntegrityError):
         save_answer(db, "test", question, **ANSWER | {"confidence": 0.4})
+
+
+def test_practice_favours_weak_categories_and_test_ignores_them(db, monkeypatch):
+    # Record only the category, so no real questions have to be generated.
+    monkeypatch.setattr(quiz, "generate_question", lambda category, seed: category)
+    answers = [{"category": "gutshot", "correct": 0}] * 30
+    answers += [{"category": c, "correct": 1} for c in quiz.CATEGORIES for _ in range(30)]
+    drawn = {"practice": [], "test": []}
+    for mode, categories in drawn.items():
+        for extra in range(150):
+            rows = answers + [{"category": "overpair", "correct": 1}] * extra
+            monkeypatch.setattr(quiz, "load_answers", lambda db, mode, rows=rows: rows)
+            categories.append(next_question(db, mode))
+    assert drawn["practice"].count("gutshot") > 3 * drawn["test"].count("gutshot")
+    assert set(drawn["practice"]) == set(quiz.CATEGORIES)

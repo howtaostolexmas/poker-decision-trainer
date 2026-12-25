@@ -5,17 +5,29 @@ import sqlite3
 import time
 from pathlib import Path
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 
+from poker_decision_trainer import stats
 from poker_decision_trainer.decision import ev_lost
 from poker_decision_trainer.explain import explain
 from poker_decision_trainer.questions import Question
-from poker_decision_trainer.quiz import count_answers, next_question, save_answer
+from poker_decision_trainer.quiz import (
+    count_answers,
+    load_answers,
+    next_question,
+    save_answer,
+)
 from poker_decision_trainer.villain import STARTING_RANGE
 
 DB = Path(os.environ.get("TRAINER_DB", Path(__file__).parent / "data" / "answers.db"))
 
-MODES = {"practice": "ฝึก (เฉลยทุกข้อ)", "test": "ทดสอบ (ไม่เฉลย)"}
+VIEWS = {
+    "practice": "ฝึก (เฉลยทุกข้อ)",
+    "test": "ทดสอบ (ไม่เฉลย)",
+    "stats": "สถิติจากโหมดฝึก",
+}
 ACTIONS = {"call": "ตาม (call)", "fold": "หมอบ (fold)"}
 CATEGORY_NAMES = {
     "flush_draw": "รอฟลัช (flush draw)",
@@ -55,7 +67,11 @@ SUITS = {"s": "♠", "h": ":red[♥]", "d": ":red[♦]", "c": "♣"}
 def main() -> None:
     st.set_page_config(page_title="Poker Decision Trainer", page_icon="🃏")
     state = st.session_state
-    mode = st.sidebar.radio("โหมด", MODES, format_func=MODES.get)
+    mode = st.sidebar.radio("โหมด", VIEWS, format_func=VIEWS.get)
+    if mode == "stats":
+        clear_question()  # so its timer does not run while this page is open
+        show_stats()
+        return
 
     if state.get("mode") != mode or "question" not in state:
         with st.spinner("กำลังสุ่มโจทย์..."):
@@ -250,6 +266,125 @@ def show_solution(question: Question) -> None:
         f"EV(call) = {question.equity:.3f} × {total} − {bet}"
         f" = {question.ev_call:+.1f} ส่วน EV(fold) = 0  \n{reason}"
     )
+
+
+def show_stats() -> None:
+    st.subheader("สถิติจากโหมดฝึก")
+    answers = load_answers(DB, "practice")
+    if not answers:
+        st.info("ยังไม่มีคำตอบในโหมดฝึก")
+        return
+    summary = stats.summarise(answers)
+    st.caption(f"จากคำตอบ {summary.n} ข้อ")
+    if summary.n < 30:
+        st.warning(
+            f"มีแค่ {summary.n} ข้อ ตัวเลขยังแกว่งตามโชคมาก อย่าเพิ่งสรุปอะไรจากหน้านี้"
+        )
+
+    st.markdown("#### Equity ที่คุณกะ เทียบกับค่าจริง")
+    bias, rmse = st.columns(2)
+    bias.metric("Bias", f"{summary.bias * 100:+.1f} จุด")
+    rmse.metric("RMSE", f"{summary.rmse * 100:.1f} จุด")
+    st.caption(
+        "Bias คือค่าเฉลี่ยของ (ที่คุณกะ − ค่าจริง) บวกแปลว่ากะสูงไป ลบแปลว่ากะต่ำไป"
+        " ส่วน RMSE คือขนาดความคลาดเคลื่อนโดยทั่วไป โดยข้อที่พลาดมากมีน้ำหนักมากกว่า"
+    )
+
+    st.markdown("#### การตัดสินใจ")
+    accuracy, lost = st.columns(2)
+    accuracy.metric("ตัดสินใจถูก", f"{summary.accuracy:.0%}")
+    lost.metric("EV ที่เสียเฉลี่ยต่อข้อ", f"{summary.ev_lost:.1%} ของ pot")
+    st.caption(
+        f"เส้นเทียบคือ {stats.CUE_ONLY_ACCURACY:.0%} เพราะแค่ดูขนาดเงินที่ลงกับประเภทคู่แข่ง"
+        " โดยไม่ดูไพ่เลย ก็เดาถูกได้ราวนั้น ส่วน pot คือ pot ก่อนคู่แข่งลง"
+    )
+
+    st.markdown("#### Calibration: มั่นใจตรงกับความจริงไหม")
+    st.metric("Brier score", f"{summary.brier:.3f}")
+    st.caption(
+        "Brier คือค่าเฉลี่ยของ (ความมั่นใจ − ผล)² โดยผลเป็น 1 ถ้าถูกและ 0 ถ้าผิด"
+        f" ยิ่งต่ำยิ่งดี ถ้าตอบ 50% ทุกข้อจะได้ {stats.COIN_FLIP_BRIER}"
+    )
+    st.altair_chart(calibration_chart(stats.calibration(answers)))
+    st.caption(
+        "จุดต่ำกว่าเส้นประ = มั่นใจเกินจริง สูงกว่า = มั่นใจน้อยไป"
+        " เส้นตั้งคือช่วงความน่าเชื่อถือ 95% ถ้ายังคร่อมเส้นประ แปลว่าข้อมูลยังบอกไม่ได้"
+    )
+
+    st.markdown("#### จุดอ่อนรายหมวด")
+    weights = stats.practice_weights(answers)
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "หมวด": CATEGORY_NAMES[name],
+                "ถูก / ทั้งหมด": f"{p.correct} / {p.n}",
+                "โอกาสตอบถูก": f"{p.mean:.0%}",
+                "ช่วง 95%": f"{p.low:.0%} ถึง {p.high:.0%}",
+                "โอกาสออกข้อต่อไป": f"{weights[name]:.0%}",
+            }
+            for name, p in sorted(
+                stats.by_category(answers).items(), key=lambda item: item[1].mean
+            )
+        ),
+        hide_index=True,
+    )
+    st.caption(
+        "ใช้ Beta-Binomial: เริ่มจากถือว่าโอกาสตอบถูกเป็นเท่าไรก็ได้เท่าๆ กัน"
+        " แล้วปรับตามจำนวนข้อที่ถูกและผิด หมวดที่มีข้อน้อยจึงอยู่ใกล้ 50% และช่วงกว้าง"
+        " โหมดฝึกออกหมวดที่อ่อนบ่อยขึ้นตามคอลัมน์ขวาสุด"
+    )
+    st.info(
+        "ใช้หน้านี้หาจุดอ่อน ไม่ใช่วัดว่าเก่งขึ้น เพราะโหมดฝึกเลือกหมวดที่อ่อนมาให้บ่อยกว่า"
+        " ผลของโหมดทดสอบจะวิเคราะห์ใน Phase 5"
+    )
+
+
+def calibration_chart(bins: list[stats.CalibrationBin]) -> alt.LayerChart:
+    data = pd.DataFrame(
+        {
+            "confidence": b.confidence,
+            "accuracy": b.observed.correct / b.observed.n,
+            "low": b.observed.low,
+            "high": b.observed.high,
+            "n": b.observed.n,
+        }
+        for b in bins
+    )
+    x = alt.X(
+        "confidence:Q",
+        title="ความมั่นใจที่ตอบ",
+        scale=alt.Scale(domain=[0.48, 1.02], nice=False),
+        axis=alt.Axis(format="%", values=[0.5, 0.6, 0.7, 0.8, 0.9, 1], grid=False),
+    )
+    y_scale = alt.Scale(domain=[0, 1])
+    points = alt.Chart(data).encode(
+        x=x,
+        tooltip=[
+            alt.Tooltip("confidence:Q", title="มั่นใจเฉลี่ย", format=".0%"),
+            alt.Tooltip("accuracy:Q", title="ถูกจริง", format=".0%"),
+            alt.Tooltip("low:Q", title="ช่วง 95% ล่าง", format=".0%"),
+            alt.Tooltip("high:Q", title="ช่วง 95% บน", format=".0%"),
+            alt.Tooltip("n:Q", title="จำนวนข้อ"),
+        ],
+    )
+    perfect = (
+        alt.Chart(pd.DataFrame({"confidence": [0.5, 1], "accuracy": [0.5, 1]}))
+        .mark_line(color="#898781", strokeDash=[5, 4], strokeWidth=2)
+        .encode(x=x, y=alt.Y("accuracy:Q", scale=y_scale))
+    )
+    interval = points.mark_rule(color="#3987e5", strokeWidth=2).encode(
+        y=alt.Y(
+            "low:Q",
+            title="สัดส่วนที่ตัดสินใจถูก",
+            scale=y_scale,
+            axis=alt.Axis(format="%", tickCount=5),
+        ),
+        y2="high:Q",
+    )
+    dots = points.mark_circle(color="#3987e5", size=120, opacity=1).encode(
+        y="accuracy:Q"
+    )
+    return (perfect + interval + dots).properties(height=320)
 
 
 def cards(text: str) -> str:
