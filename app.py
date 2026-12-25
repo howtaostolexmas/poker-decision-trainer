@@ -9,10 +9,10 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from poker_decision_trainer import stats
+from poker_decision_trainer import experiment, stats
 from poker_decision_trainer.decision import ev_lost
 from poker_decision_trainer.explain import explain
-from poker_decision_trainer.questions import Question
+from poker_decision_trainer.questions import CATEGORIES, Question
 from poker_decision_trainer.quiz import (
     count_answers,
     load_answers,
@@ -24,9 +24,14 @@ from poker_decision_trainer.villain import STARTING_RANGE
 DB = Path(os.environ.get("TRAINER_DB", Path(__file__).parent / "data" / "answers.db"))
 
 VIEWS = {
-    "practice": "ฝึก (เฉลยทุกข้อ)",
-    "test": "ทดสอบ (ไม่เฉลย)",
+    "practice": "ฝึกอิสระ",
+    "experiment": "การทดลอง",
     "stats": "สถิติจากโหมดฝึก",
+}
+STAGES = {
+    "pre": ("Pre-test (ไม่เฉลย)", experiment.TEST_SIZE),
+    "practice": ("ฝึกในการทดลอง (เฉลยทุกข้อ)", experiment.PRACTICE_SIZE),
+    "post": ("Post-test (ไม่เฉลย)", experiment.TEST_SIZE),
 }
 ACTIONS = {"call": "ตาม (call)", "fold": "หมอบ (fold)"}
 CATEGORY_NAMES = {
@@ -66,33 +71,76 @@ SUITS = {"s": "♠", "h": ":red[♥]", "d": ":red[♦]", "c": "♣"}
 
 def main() -> None:
     st.set_page_config(page_title="Poker Decision Trainer", page_icon="🃏")
-    state = st.session_state
-    mode = st.sidebar.radio("โหมด", VIEWS, format_func=VIEWS.get)
-    if mode == "stats":
-        clear_question()  # so its timer does not run while this page is open
-        show_stats()
-        return
+    view = st.sidebar.radio("เมนู", VIEWS, format_func=VIEWS.get)
+    st.sidebar.caption("เครื่องมือฝึกนอกเวลาเล่น โจทย์สุ่มขึ้นเอง ไม่มีเงินจริง")
+    if st.session_state.get("view") != view:
+        clear_question()  # so its timer does not run while another page is open
+        st.session_state.view = view
 
-    if state.get("mode") != mode or "question" not in state:
+    now = experiment.progress(DB)
+    if view == "stats":
+        show_stats(now)
+    elif view == "practice":
+        if now.running:
+            st.info("ปิดโหมดฝึกอิสระไว้ระหว่างการทดลอง ไปต่อที่เมนู \"การทดลอง\"")
+        else:
+            show_quiz(None)
+    elif now.stage == "done" and not st.session_state.get("answer"):
+        st.success("การทดลองครบแล้ว ดูผลด้วย: uv run python scripts/analyse_experiment.py")
+    elif now.started or st.session_state.get("ready"):
+        show_quiz(now)
+    else:
+        show_start()
+
+
+def show_start() -> None:
+    st.subheader("การทดลอง: ฝึกแล้วเก่งขึ้นไหม")
+    st.markdown(
+        f"1. Pre-test {experiment.TEST_SIZE} ข้อ ไม่เฉลย\n"
+        f"2. ฝึก {experiment.PRACTICE_SIZE} ข้อ เฉพาะ 4 หมวดที่สุ่มได้ เฉลยทุกข้อ\n"
+        f"3. Post-test {experiment.TEST_SIZE} ข้อใหม่ ไม่เฉลย\n\n"
+        "หยุดพักแล้วกลับมาทำต่อได้ทุกเมื่อ แต่เริ่มแล้วย้อนกลับไม่ได้"
+        " และโหมดฝึกอิสระจะปิดจนกว่าจะจบ"
+    )
+    agreed = st.checkbox(
+        "ฉันอ่าน ANALYSIS_PLAN.md แล้ว push ขึ้น GitHub แล้ว และจะไม่แก้แผนหลังจากนี้"
+    )
+    st.button(
+        "เริ่ม pre-test",
+        type="primary",
+        disabled=not agreed,
+        on_click=lambda: st.session_state.update(ready=True),
+    )
+
+
+def show_quiz(now: experiment.Progress | None) -> None:
+    """Ask one question, from the experiment if `now` is given."""
+    state = st.session_state
+    if "question" not in state:
         with st.spinner("กำลังสุ่มโจทย์..."):
-            question = next_question(DB, mode)
-        state.mode, state.question = mode, question
+            if now:
+                state.question = experiment.next_question(DB, now)
+                state.stage, state.number = now.stage, now.answered + 1
+            else:
+                state.question = next_question(DB)
+                state.stage = "practice"
+                state.number = count_answers(DB, "practice") + 1
         state.answer = state.shown_at = None
 
-    question, answer = state.question, state.answer
-    answered = count_answers(DB, mode)
-    st.sidebar.write(f"ตอบแล้ว {answered} ข้อ")
-    st.sidebar.caption("เครื่องมือฝึกนอกเวลาเล่น โจทย์สุ่มขึ้นเอง ไม่มีเงินจริง")
-
-    st.subheader(f"ข้อที่ {answered if answer else answered + 1}")
+    if now:
+        name, size = STAGES[state.stage]
+        st.caption(name)
+        st.subheader(f"ข้อที่ {state.number} จาก {size}")
+    else:
+        st.subheader(f"ข้อที่ {state.number}")
     if notice := state.pop("notice", None):
         st.warning(notice)
-    show_question(question)
-    if answer:
-        show_feedback(question, answer)
+    show_question(state.question)
+    if state.answer:
+        show_feedback(state.question, state.answer)
         st.button("ข้อต่อไป", type="primary", on_click=clear_question)
     else:
-        show_form(question)
+        show_form(state.question)
         if state.shown_at is None:
             state.shown_at = time.monotonic()
 
@@ -150,10 +198,11 @@ def submit(seed: int) -> None:
     if equity is None or action is None or confidence is None:
         state.notice = "กรุณาตอบให้ครบทั้ง 3 ข้อ"
         return
+    mode = "practice" if state.stage == "practice" else "test"
     try:
         save_answer(
             DB,
-            state.mode,
+            mode,
             state.question,
             equity_guess=equity / 100,
             action=action,
@@ -164,7 +213,7 @@ def submit(seed: int) -> None:
         state.notice = "ข้อก่อนหน้านี้ตอบไปแล้วในหน้าต่างอื่น จึงไม่ได้บันทึกซ้ำ"
         clear_question()
         return
-    if state.mode == "practice":
+    if mode == "practice":
         state.answer = {"equity": equity, "action": action, "confidence": confidence}
     else:
         clear_question()
@@ -172,6 +221,7 @@ def submit(seed: int) -> None:
 
 def clear_question() -> None:
     st.session_state.pop("question", None)
+    st.session_state.pop("answer", None)
 
 
 def show_feedback(question: Question, answer: dict) -> None:
@@ -268,7 +318,7 @@ def show_solution(question: Question) -> None:
     )
 
 
-def show_stats() -> None:
+def show_stats(now: experiment.Progress) -> None:
     st.subheader("สถิติจากโหมดฝึก")
     answers = load_answers(DB, "practice")
     if not answers:
@@ -312,7 +362,10 @@ def show_stats() -> None:
     )
 
     st.markdown("#### จุดอ่อนรายหมวด")
-    weights = stats.practice_weights(answers)
+    allowed = list(CATEGORIES)
+    if now.stage == "practice":
+        allowed = [pair.practised for pair in experiment.assign(now.pre)]
+    weights = stats.practice_weights(answers, allowed)
     st.dataframe(
         pd.DataFrame(
             {
@@ -320,7 +373,7 @@ def show_stats() -> None:
                 "ถูก / ทั้งหมด": f"{p.correct} / {p.n}",
                 "โอกาสตอบถูก": f"{p.mean:.0%}",
                 "ช่วง 95%": f"{p.low:.0%} ถึง {p.high:.0%}",
-                "โอกาสออกข้อต่อไป": f"{weights[name]:.0%}",
+                "โอกาสออกข้อต่อไป": f"{weights.get(name, 0):.0%}",
             }
             for name, p in sorted(
                 stats.by_category(answers).items(), key=lambda item: item[1].mean
@@ -335,7 +388,7 @@ def show_stats() -> None:
     )
     st.info(
         "ใช้หน้านี้หาจุดอ่อน ไม่ใช่วัดว่าเก่งขึ้น เพราะโหมดฝึกเลือกหมวดที่อ่อนมาให้บ่อยกว่า"
-        " ผลของโหมดทดสอบจะวิเคราะห์ใน Phase 5"
+        " ผลของ pre-test และ post-test จะดูได้เมื่อการทดลองจบ"
     )
 
 

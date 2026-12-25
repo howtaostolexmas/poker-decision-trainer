@@ -85,11 +85,12 @@ def calibration(answers: list[dict]) -> list[CalibrationBin]:
     ]
 
 
-def practice_weights(answers: list[dict]) -> dict[str, float]:
-    """Chance that each category comes next, in proportion to its error rate.
+def practice_weights(answers: list[dict], allowed: list[str]) -> dict[str, float]:
+    """Chance that each allowed category comes next, proportional to its error rate.
 
     The posterior mean is never 0 or 1, so every category keeps coming up.
     """
-    errors = {name: 1 - p.mean for name, p in by_category(answers).items()}
+    estimates = by_category(answers)
+    errors = {name: 1 - estimates[name].mean for name in allowed}
     total = sum(errors.values())
     return {name: error / total for name, error in errors.items()}

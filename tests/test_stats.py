@@ -60,7 +60,7 @@ def test_calibration_bins():
 def test_weak_categories_are_practised_more_but_none_is_dropped():
     weak = [row(0, category="gutshot")] * 10
     strong = [row(1, category="top_pair")] * 10
-    weights = practice_weights(weak + strong)
+    weights = practice_weights(weak + strong, list(CATEGORIES))
     assert set(weights) == set(CATEGORIES) == set(by_category([]))
     assert sum(weights.values()) == pytest.approx(1)
     assert weights["gutshot"] > weights["overpair"] > weights["top_pair"] > 0

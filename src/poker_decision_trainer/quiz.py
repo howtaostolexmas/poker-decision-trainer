@@ -1,8 +1,8 @@
 """Which question comes next, and storage of the answers in SQLite.
 
 The next question depends only on the saved answers, so reloading the page cannot
-swap a hard question for an easier one. Test and practice use separate seeds and
-never share a question.
+swap a hard question for an easier one. The tests of the experiment use other seeds
+(see experiment.py), so they never share a question with practice.
 """
 
 import random
@@ -15,7 +15,7 @@ from .decision import ev_lost
 from .questions import CATEGORIES, Question, generate_question
 from .stats import practice_weights
 
-FIRST_SEED = {"practice": 0, "test": 1_000_000}
+FIRST_PRACTICE_SEED = 0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
@@ -40,21 +40,20 @@ CREATE TABLE IF NOT EXISTS answers (
 """
 
 
-def next_question(db: Path, mode: str) -> Question:
-    """Return the first question of this mode that has no answer yet.
+def next_question(db: Path) -> Question:
+    """Return the next free-practice question."""
+    answers = load_answers(db, "practice")
+    seed = FIRST_PRACTICE_SEED + len(answers)
+    return generate_question(
+        pick_practice_category(answers, seed, list(CATEGORIES)), seed
+    )
 
-    Test questions draw every category with equal chance. Practice draws weaker
-    categories more often.
-    """
-    answers = load_answers(db, mode)
-    seed = FIRST_SEED[mode] + len(answers)
+
+def pick_practice_category(answers: list[dict], seed: int, allowed: list[str]) -> str:
+    """Draw one of the allowed categories, weaker ones more often."""
+    weights = practice_weights(answers, allowed)
     rng = random.Random(f"category:{seed}")
-    if mode == "test":
-        category = rng.choice(list(CATEGORIES))
-    else:
-        weights = practice_weights(answers)
-        [category] = rng.choices(list(weights), list(weights.values()))
-    return generate_question(category, seed)
+    return rng.choices(list(weights), list(weights.values()))[0]
 
 
 def count_answers(db: Path, mode: str) -> int:
