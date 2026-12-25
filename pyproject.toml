@@ -1,0 +1,25 @@
+[project]
+name = "poker-decision-trainer"
+version = "0.1.0"
+description = "Practise estimating Texas Hold'em equity and making call/fold decisions"
+readme = "README.md"
+# eval7 ships no source package, and its Windows and macOS wheels stop at 3.12.
+requires-python = "==3.12.*"
+dependencies = [
+    "eval7>=0.1.11",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # Raised inside eval7, not by this project.
+    "ignore::DeprecationWarning:eval7.*",
+]
