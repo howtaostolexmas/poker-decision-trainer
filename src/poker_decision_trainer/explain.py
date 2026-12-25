@@ -31,7 +31,10 @@ class Group:
 class Explanation:
     groups: list[Group]
     cards_to_come: int
-    ahead: int  # % of villain's range hero beats now, to the nearest 5
+    hands: int  # hands villain can hold
+    wins: int  # of these, how many hero beats now
+    ties: int
+    ahead: int  # wins + ties / 2 as a % of hands, to the nearest 5
     outs: dict[str, str]  # hand hero makes -> cards, for the usual outs
     hero_outs: int  # average number that work when hero is behind
     villain_outs: int  # average number that beat hero when hero is ahead
@@ -81,6 +84,9 @@ def explain(question: Question) -> Explanation:
     return Explanation(
         groups=_groups(question, combos, board),
         cards_to_come=to_come,
+        hands=len(now),
+        wins=now.count(1),
+        ties=now.count(0.5),
         ahead=share,
         outs={hand: " ".join(cards) for hand, cards in outs.items()},
         hero_outs=hero_outs,

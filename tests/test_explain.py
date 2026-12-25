@@ -22,6 +22,8 @@ def test_outs_of_a_known_question():
     straights = set(solution.outs["Straight"].split())
     assert straights == {r + s for r in "A9" for s in "cdhs"}
     assert solution.cards_to_come == 1
+    assert (solution.wins, solution.ties, solution.hands) == (7, 1, 171)
+    assert solution.ahead == 5
 
 
 @pytest.mark.parametrize("outs, to_come, percent", [(9, 1, 18), (8, 2, 32), (12, 2, 44)])

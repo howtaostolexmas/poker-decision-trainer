@@ -7,6 +7,7 @@ from poker_decision_trainer import experiment
 from poker_decision_trainer.experiment import FIRST_TEST_SEED
 from poker_decision_trainer.quiz import count_answers, next_question, save_answer
 
+TRUE_EQUITY = "โอกาสชนะจริง (equity)"
 APP = Path(__file__).parent.parent / "app.py"
 
 
@@ -52,15 +53,15 @@ def labels(app):
 def test_practice_shows_feedback_then_the_next_question(db):
     app = start()
     question = next_question(db)
-    assert "Equity จริง" not in labels(app)
+    assert TRUE_EQUITY not in labels(app)
     answer(app, question.correct_action)
     assert count_answers(db, "practice") == 1
-    assert {"Equity จริง", "จุดคุ้มทุน", "EV ที่เสียไป"} <= set(labels(app))
+    assert {TRUE_EQUITY, "ต้องชนะอย่างน้อย", "เสียไปเฉลี่ย (EV)"} <= set(labels(app))
     assert len(app.success) == 1
-    assert any("วิธีคำนวณ" in block.value for block in app.markdown)
+    assert any("วิธีคิดข้อนี้" in block.value for block in app.markdown)
 
     app.main.button[0].click().run()
-    assert "Equity จริง" not in labels(app)
+    assert TRUE_EQUITY not in labels(app)
     assert app.number_input[0].value is None
     assert app.session_state.question == next_question(db)
 
@@ -81,9 +82,9 @@ def test_pre_test_needs_the_plan_confirmed(db):
 def test_pre_test_gives_no_feedback_and_closes_free_practice(db):
     app = answer(start_pre_test())
     assert count_answers(db, "test") == 1
-    assert "Equity จริง" not in labels(app)
+    assert TRUE_EQUITY not in labels(app)
     assert not app.success and not app.error
-    assert not any("วิธีคำนวณ" in block.value for block in app.markdown)
+    assert not any("วิธีคิดข้อนี้" in block.value for block in app.markdown)
     assert app.session_state.question.seed == FIRST_TEST_SEED["pre"] + 1
 
     switch(app, "practice")
@@ -100,7 +101,7 @@ def test_last_practice_answer_shows_feedback_before_the_post_test(db, monkeypatc
         answer(app)
     assert app.session_state.stage == "practice"
     answer(app)
-    assert "Equity จริง" in labels(app)
+    assert TRUE_EQUITY in labels(app)
     app.main.button[0].click().run()
     assert app.session_state.stage == "post"
     for _ in range(8):
@@ -136,5 +137,6 @@ def test_question_answered_in_another_window_is_not_saved_again(db):
 def test_stats_page(db):
     app = answer(start())
     switch(app, "stats")
-    assert {"Bias", "RMSE", "Brier score"} <= set(labels(app))
+    for name in ("bias", "RMSE", "Brier score"):
+        assert any(name in label for label in labels(app))
     assert len(app.dataframe[0].value) == 8
