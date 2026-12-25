@@ -29,3 +29,21 @@ def test_outs_of_a_known_question():
 @pytest.mark.parametrize("outs, to_come, percent", [(9, 1, 18), (8, 2, 32), (12, 2, 44)])
 def test_rule_of_2_and_4(outs, to_come, percent):
     assert rule_of_2_and_4(outs, to_come) == percent
+
+
+def test_count_of_hands_for_a_known_question():
+    # Tc Ad on Jc 3s Ks, where villain bets every hand in the starting range.
+    question = generate_question("gutshot", 14)
+    assert (question.hero, question.board) == ("Tc Ad", "Jc 3s Ks")
+    solution = explain(question)
+    assert (solution.starting_hands, solution.seen, solution.hands) == (326, 86, 240)
+    # Hero has ace high: it beats 79 unpaired hands and ties with ace-ten.
+    assert (solution.wins, solution.ties) == (79, 9)
+
+
+@pytest.mark.parametrize("category, seed", QUESTIONS)
+def test_group_counts_add_up(category, seed):
+    solution = explain(generate_question(category, seed))
+    for name in ("hands", "wins", "ties"):
+        assert sum(getattr(g, name) for g in solution.groups) == getattr(solution, name)
+    assert solution.starting_hands - solution.seen >= solution.hands

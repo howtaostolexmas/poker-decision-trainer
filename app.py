@@ -11,7 +11,7 @@ import streamlit as st
 
 from poker_decision_trainer import experiment, stats
 from poker_decision_trainer.decision import ev_lost
-from poker_decision_trainer.explain import explain
+from poker_decision_trainer.explain import Explanation, explain
 from poker_decision_trainer.pictures import RED, SUITS, cards_html, range_html
 from poker_decision_trainer.questions import CATEGORIES, Question
 from poker_decision_trainer.quiz import (
@@ -292,12 +292,15 @@ def show_solution(question: Question) -> None:
     )
 
     ties = f" เสมอ {solution.ties} มือ (นับครึ่ง)" if solution.ties else ""
-    lines = [
-        "**2. กะโอกาสชนะในใจ**\n",
+    st.markdown(
+        "**2. กะโอกาสชนะในใจ**\n\n"
         f"ถ้าเปิดไพ่เทียบกันตอนนี้ คุณชนะ {solution.wins} จาก {solution.hands} มือ"
         f"ที่เขาอาจถือ{ties} คิดเป็นราว **{solution.ahead}%** แต่ยังจะเปิดไพ่อีก"
-        f" {solution.cards_to_come} ใบ ผลจึงพลิกได้\n",
-    ]
+        f" {solution.cards_to_come} ใบ ผลจึงพลิกได้"
+    )
+    with st.expander(f"{solution.wins} จาก {solution.hands} มาจากไหน"):
+        show_count(solution)
+    lines = []
     percent = 2 * solution.cards_to_come
     if solution.ahead < 100:
         listed = sum(len(text.split()) for text in solution.outs.values())
@@ -353,6 +356,27 @@ def show_solution(question: Question) -> None:
         f"ถ้าตาม จะ{result}เฉลี่ยครั้งละ {abs(question.ev_call):.1f}"
         f" ({question.equity:.3f} × {total} − {bet} = {question.ev_call:+.1f})"
         " ส่วนหมอบได้ 0 เสมอ"
+    )
+
+
+def show_count(solution: Explanation) -> None:
+    unused = solution.starting_hands - solution.seen - solution.hands
+    rows = "\n".join(
+        f"| {GROUP_NAMES[g.name]} | {g.wins} | {g.ties} | {g.losses} |"
+        for g in solution.groups
+    )
+    losses = solution.hands - solution.wins - solution.ties
+    st.markdown(
+        f"**{solution.hands} มือที่เขาอาจถือ** = {solution.starting_hands}"
+        f" − {solution.seen} − {unused}\n"
+        f"- {solution.starting_hands}: ไพ่สองใบทุกแบบในช่องสีของตาราง โดยหนึ่งช่องนับได้"
+        " 6 แบบ (คู่), 4 แบบ (ดอกเดียวกัน) หรือ 12 แบบ (คนละดอก)\n"
+        f"- {solution.seen}: แบบที่ใช้ไพ่ในมือคุณหรือบนโต๊ะ เขาจึงถือไม่ได้\n"
+        f"- {unused}: แบบที่เขาจะไม่ลงเงินในข้อนี้\n\n"
+        "**ถ้าเปิดไพ่ตอนนี้ คุณ...**\n\n"
+        "| เขาถือ | ชนะ | เสมอ | แพ้ |\n|---|---|---|---|\n"
+        f"{rows}\n"
+        f"| **รวม** | **{solution.wins}** | **{solution.ties}** | **{losses}** |"
     )
 
 

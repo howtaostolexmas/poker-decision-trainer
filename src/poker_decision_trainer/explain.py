@@ -13,9 +13,9 @@ from statistics import mean
 
 import eval7
 
-from .equity import calculate_equity, parse_cards
+from .equity import calculate_equity, parse_cards, villain_combos
 from .questions import Question
-from .villain import has_flush_draw, made_hand, pair_rank
+from .villain import STARTING_RANGE, has_flush_draw, made_hand, pair_rank
 
 GROUPS = ("two_pair_plus", "top_pair", "lower_pair", "flush_draw", "nothing")
 
@@ -25,13 +25,22 @@ class Group:
     name: str
     share: float  # of villain's range
     equity: float  # hero's exact equity against this part
+    hands: int
+    wins: int  # hands hero beats now
+    ties: int
+
+    @property
+    def losses(self) -> int:
+        return self.hands - self.wins - self.ties
 
 
 @dataclass(frozen=True)
 class Explanation:
     groups: list[Group]
+    starting_hands: int  # hands in the starting range before removing any
+    seen: int  # of these, how many use a card that is already visible
     cards_to_come: int
-    hands: int  # hands villain can hold
+    hands: int  # hands villain can hold here
     wins: int  # of these, how many hero beats now
     ties: int
     ahead: int  # wins + ties / 2 as a % of hands, to the nearest 5
@@ -75,6 +84,7 @@ def explain(question: Question) -> Explanation:
         if results and mean(results) > 0.5:
             outs[made_hand(hero, board + [card])].append(str(card))
 
+    everything = villain_combos(STARTING_RANGE, [])
     to_come = 5 - len(board)
     hero_outs = round(mean(behind)) if behind else 0
     villain_outs = round(mean(ahead)) if ahead else 0
@@ -82,7 +92,9 @@ def explain(question: Question) -> Explanation:
     behind_equity = rule_of_2_and_4(hero_outs, to_come)
     ahead_equity = 100 - rule_of_2_and_4(villain_outs, to_come)
     return Explanation(
-        groups=_groups(question, combos, board),
+        groups=_groups(question, combos, now, board),
+        starting_hands=len(everything),
+        seen=len(everything) - len(villain_combos(STARTING_RANGE, hero + board)),
         cards_to_come=to_come,
         hands=len(now),
         wins=now.count(1),
@@ -109,17 +121,22 @@ def _compare(hero, villain, board) -> float:
     return (a > b) + (a == b) / 2
 
 
-def _groups(question: Question, combos, board) -> list[Group]:
-    members = defaultdict(list)
-    for hole in combos:
-        members[_group(hole, board)].append(f"{hole[0]}{hole[1]}")
+def _groups(question: Question, combos, now, board) -> list[Group]:
+    members, results = defaultdict(list), defaultdict(list)
+    for hole, result in zip(combos, now):
+        name = _group(hole, board)
+        members[name].append(f"{hole[0]}{hole[1]}")
+        results[name].append(result)
     return [
         Group(
-            name,
-            len(members[name]) / len(combos),
-            calculate_equity(
+            name=name,
+            share=len(members[name]) / len(combos),
+            equity=calculate_equity(
                 question.hero, ", ".join(members[name]), question.board
             ).equity,
+            hands=len(members[name]),
+            wins=results[name].count(1),
+            ties=results[name].count(0.5),
         )
         for name in GROUPS
         if name in members
