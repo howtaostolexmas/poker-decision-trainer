@@ -1,0 +1,180 @@
+"""Streamlit page. Run with: uv run streamlit run app.py"""
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import streamlit as st
+
+from poker_decision_trainer.decision import ev_lost
+from poker_decision_trainer.questions import Question
+from poker_decision_trainer.quiz import count_answers, next_question, save_answer
+from poker_decision_trainer.villain import STARTING_RANGE
+
+DB = Path(os.environ.get("TRAINER_DB", Path(__file__).parent / "data" / "answers.db"))
+
+MODES = {"practice": "ฝึก (เฉลยทุกข้อ)", "test": "ทดสอบ (ไม่เฉลย)"}
+ACTIONS = {"call": "ตาม (call)", "fold": "หมอบ (fold)"}
+CATEGORY_NAMES = {
+    "flush_draw": "รอฟลัช (flush draw)",
+    "straight_draw": "รอสเตรทสองทาง (straight draw)",
+    "gutshot": "รอสเตรททางเดียว (gutshot)",
+    "overcards": "ไพ่สูงสองใบ ยังไม่มีคู่ (overcards)",
+    "weak_pair": "คู่ที่ไม่ใช่คู่บนสุด (weak pair)",
+    "top_pair": "คู่บนสุดของกองกลาง (top pair)",
+    "overpair": "คู่ในมือที่สูงกว่ากองกลาง (overpair)",
+    "small_pair": "คู่เล็กเจอไพ่สูง (small pair)",
+}
+VILLAIN_TEXT = {
+    "any": "ลงเงินด้วยทุกมือในช่วงไพ่เริ่มต้น",
+    "pair_or_draw": "ลงเงินเฉพาะมือที่มีคู่ขึ้นไป หรือรอฟลัช",
+    "top_pair_plus": "ลงเงินเฉพาะมือที่มีคู่บนสุดของกองกลางขึ้นไป",
+}
+SUITS = {"s": "♠", "h": ":red[♥]", "d": ":red[♦]", "c": "♣"}
+
+
+def main() -> None:
+    st.set_page_config(page_title="Poker Decision Trainer", page_icon="🃏")
+    state = st.session_state
+    mode = st.sidebar.radio("โหมด", MODES, format_func=MODES.get)
+
+    if state.get("mode") != mode or "question" not in state:
+        with st.spinner("กำลังสุ่มโจทย์..."):
+            question = next_question(DB, mode)
+        state.mode, state.question = mode, question
+        state.answer = state.shown_at = None
+
+    question, answer = state.question, state.answer
+    answered = count_answers(DB, mode)
+    st.sidebar.write(f"ตอบแล้ว {answered} ข้อ")
+    st.sidebar.caption("เครื่องมือฝึกนอกเวลาเล่น โจทย์สุ่มขึ้นเอง ไม่มีเงินจริง")
+
+    st.subheader(f"ข้อที่ {answered if answer else answered + 1}")
+    if notice := state.pop("notice", None):
+        st.warning(notice)
+    show_question(question)
+    if answer:
+        show_feedback(question, answer)
+        st.button("ข้อต่อไป", type="primary", on_click=clear_question)
+    else:
+        show_form(question)
+        if state.shown_at is None:
+            state.shown_at = time.monotonic()
+
+
+def show_question(question: Question) -> None:
+    hand, board = st.columns(2)
+    hand.caption("ไพ่ของฉัน")
+    hand.markdown(f"## {cards(question.hero)}")
+    board.caption("ไพ่กองกลาง")
+    board.markdown(f"## {cards(question.board)}")
+
+    pot, bet = st.columns(2)
+    pot.metric("Pot ก่อนคู่แข่งลง", question.pot)
+    bet.metric("คู่แข่งลง (ฉันต้องจ่ายเท่ากันถ้าตาม)", question.bet)
+
+    st.markdown(f"**ช่วงไพ่ที่สมมติให้คู่แข่ง:** {VILLAIN_TEXT[question.villain.name]}")
+    st.caption(f"ช่วงไพ่เริ่มต้น: {STARTING_RANGE}  \nเป็นสมมติฐาน ไม่ใช่ GTO")
+
+
+def show_form(question: Question) -> None:
+    # Keys include the seed so that every question starts with empty inputs.
+    seed = question.seed
+    with st.form(f"form_{seed}", enter_to_submit=False):
+        st.number_input(
+            "1. Equity ของฉันกี่ %", 0, 100, None, key=f"equity_{seed}"
+        )
+        st.radio(
+            "2. ตามหรือหมอบ",
+            ACTIONS,
+            index=None,
+            format_func=ACTIONS.get,
+            horizontal=True,
+            key=f"action_{seed}",
+        )
+        st.number_input(
+            "3. มั่นใจกี่ % ว่าตัดสินใจถูก (50-100)",
+            50,
+            100,
+            None,
+            key=f"confidence_{seed}",
+        )
+        st.form_submit_button(
+            "ส่งคำตอบ", type="primary", on_click=submit, args=(seed,)
+        )
+
+
+def submit(seed: int) -> None:
+    state = st.session_state
+    if "question" not in state or state.question.seed != seed or state.answer:
+        return  # a double click must not answer the next question
+    seconds = time.monotonic() - state.shown_at
+    equity, action, confidence = (
+        state[f"{name}_{seed}"] for name in ("equity", "action", "confidence")
+    )
+    if equity is None or action is None or confidence is None:
+        state.notice = "กรุณาตอบให้ครบทั้ง 3 ข้อ"
+        return
+    try:
+        save_answer(
+            DB,
+            state.mode,
+            state.question,
+            equity_guess=equity / 100,
+            action=action,
+            confidence=confidence / 100,
+            seconds=seconds,
+        )
+    except sqlite3.IntegrityError:
+        state.notice = "ข้อก่อนหน้านี้ตอบไปแล้วในหน้าต่างอื่น จึงไม่ได้บันทึกซ้ำ"
+        clear_question()
+        return
+    if state.mode == "practice":
+        state.answer = {"equity": equity, "action": action, "confidence": confidence}
+    else:
+        clear_question()
+
+
+def clear_question() -> None:
+    st.session_state.pop("question", None)
+
+
+def show_feedback(question: Question, answer: dict) -> None:
+    lost = ev_lost(answer["action"], question.ev_call)
+    chosen = ACTIONS[answer["action"]]
+    if answer["action"] == question.correct_action:
+        st.success(f"ตัดสินใจถูก: {chosen}")
+    else:
+        st.error(f"ตัดสินใจพลาด: {chosen}")
+
+    equity, break_even, loss = st.columns(3)
+    equity.metric("Equity จริง", f"{question.equity:.1%}")
+    break_even.metric("จุดคุ้มทุน", f"{question.break_even:.1%}")
+    loss.metric("EV ที่เสียไป", f"{lost:.1f}")
+
+    error = answer["equity"] - question.equity * 100
+    side = "สูงกว่า" if error > 0 else "ต่ำกว่า"
+    total = question.pot + 2 * question.bet
+    if question.correct_action == "call":
+        reason = "equity สูงกว่าจุดคุ้มทุน การตามจึงดีกว่าหมอบ"
+    else:
+        reason = "equity ต่ำกว่าจุดคุ้มทุน การหมอบจึงดีกว่าตาม"
+    st.markdown(
+        f"- หมวด: {CATEGORY_NAMES[question.category]}\n"
+        f"- คุณตอบ equity {answer['equity']}% {side}ค่าจริง {abs(error):.1f} จุด"
+        f" และมั่นใจ {answer['confidence']}%\n"
+        f"- จุดคุ้มทุน = {question.bet} / {total} = {question.break_even:.1%}\n"
+        f"- EV(call) = {question.equity:.3f} × {total} − {question.bet}"
+        f" = {question.ev_call:+.1f} ส่วน EV(fold) = 0\n"
+        f"- {reason}"
+    )
+
+
+def cards(text: str) -> str:
+    return " ".join(
+        f"{card[0].replace('T', '10')}{SUITS[card[1]]}" for card in text.split()
+    )
+
+
+main()
